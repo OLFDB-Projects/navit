@@ -1,4 +1,4 @@
-if(IOS)
+if(IOS OR NAVIT_MACOS_BUNDLE)
 	set(SAMPLE_MAP_NAME europe-germany-berlin-2026-11-12)
 	set(SAMPLE_MAP_URL "https://github.com/navit-gps/gh-actions-mapserver/releases/download/2026-11-12/${SAMPLE_MAP_NAME}.bin")
 else()
@@ -25,7 +25,7 @@ if(SAMPLE_MAP)
 				"${SAMPLE_MAP_FILE}" "${CMAKE_CURRENT_BINARY_DIR}/${SAMPLE_MAP_NAME}.bin"
 			DEPENDS "${SAMPLE_MAP_FILE}"
 			VERBATIM)
-	elseif(IOS OR DOWNLOAD_SAMPLE_MAP)
+	elseif(IOS OR NAVIT_MACOS_BUNDLE OR DOWNLOAD_SAMPLE_MAP)
 		add_custom_command (
 			OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${SAMPLE_MAP_NAME}.bin
 			COMMAND ${CMAKE_COMMAND}
@@ -56,9 +56,9 @@ if(SAMPLE_MAP)
 		PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)
 endif()
 
-if(IOS)
+if(IOS OR NAVIT_MACOS_BUNDLE)
 	# Update the bundle even when a map-only change does not relink the executable.
-	set(map_dir "${ios_bundle_dir}/${SHARE_DIR}/maps")
+	set(map_dir "${bundle_dir}/${SHARE_DIR}/maps")
 	if(SAMPLE_MAP)
 		add_custom_target(sample_map_resource
 			COMMAND ${CMAKE_COMMAND} -E make_directory "${map_dir}"

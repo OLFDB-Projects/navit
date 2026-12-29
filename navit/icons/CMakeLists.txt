@@ -150,8 +150,8 @@ endforeach()
 endif()
 
 add_custom_target(images ALL DEPENDS ${IMAGE_TARGETS})
-if(IOS)
-    # Match the configured icon path used by the iOS bundle.
+if(IOS OR NAVIT_MACOS_BUNDLE)
+    # Match the configured icon path used by the Apple bundles.
     set(image_resource_dir "../resources/${IMAGE_DIR}")
 else()
     set(image_resource_dir "../resources/share/navit/xpm")

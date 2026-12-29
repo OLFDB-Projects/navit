@@ -14,8 +14,12 @@ else(DISABLE_CXX)
 	project(navit C CXX)
 endif(DISABLE_CXX)
 
-if(IOS)
+if(APPLE)
     enable_language(OBJC)
+    set(BUILD_BUNDLE TRUE CACHE BOOL "Build an Apple application bundle")
+endif()
+
+if(IOS)
     set(USE_UIKIT TRUE)
     if(CMAKE_GENERATOR STREQUAL "Xcode")
         # Allow Xcode to run independent resource scripts in parallel within each target.
@@ -25,15 +29,31 @@ if(IOS)
     set(NAVIT_IOS_BUNDLE_IDENTIFIER "org.navitproject.navit.ios" CACHE STRING "iOS bundle identifier")
     set(MACOSX_BUNDLE_GUI_IDENTIFIER "${NAVIT_IOS_BUNDLE_IDENTIFIER}")
     set(XSLTS iphone CACHE STRING "iOS configuration transforms")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND BUILD_BUNDLE)
+    set(NAVIT_MACOS_BUNDLE TRUE)
+    set(XSLTS macos CACHE STRING "macOS configuration transforms")
+    # Keep host tools on PATH, but avoid linking single-architecture Homebrew or MacPorts libraries.
+    set(CMAKE_DISABLE_FIND_PACKAGE_PkgConfig ON)
+    set(DISABLE_QT ON)
+    execute_process(COMMAND xcrun --sdk macosx --show-sdk-path
+        OUTPUT_VARIABLE CMAKE_FIND_ROOT_PATH OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT IS_DIRECTORY "${CMAKE_FIND_ROOT_PATH}")
+        message(FATAL_ERROR "The macOS SDK is required to build the Navit bundle")
+    endif()
+    set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+    set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+    set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 endif()
 
-execute_process(
+if(NOT DEFINED GIT_VERSION)
+    execute_process(
         COMMAND git describe --tags --dirty
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
         OUTPUT_VARIABLE GIT_VERSION
         OUTPUT_STRIP_TRAILING_WHITESPACE
         ERROR_QUIET
-)
+    )
+endif()
 message(STATUS "Navit Git Version: ${GIT_VERSION}")
 
 
@@ -695,8 +715,8 @@ else()
 	cfg_feature(XSL_PROCESSING "Saxon missing" FALSE)
 endif(XSLT_PROCESSOR)
 
-if(IOS AND NOT XSL_PROCESSING)
-    message(FATAL_ERROR "iOS requires an XSLT processor to generate navit.xml")
+if((IOS OR NAVIT_MACOS_BUNDLE) AND NOT XSL_PROCESSING)
+    message(FATAL_ERROR "Apple app bundles require an XSLT processor to generate navit.xml")
 endif()
 if (NOT XSL_PROCESSING)
 	message(WARNING "No XSLT processor available. You have to configure "
@@ -789,23 +809,23 @@ if(WINCE)
 	set_with_reason(INTERNAL_ESPEAK_COMPLETE "Windows detected" FALSE)
 	set_with_reason(support/espeak "Windows detected" TRUE)
 endif()
+if(IOS OR NAVIT_MACOS_BUNDLE)
+    set_with_reason(USE_PLUGINS "Apple bundle static modules" FALSE)
+    set_with_reason(USE_SVG "Cocoa uses PNG images" FALSE)
+    add_feature(XPM2PNG "Cocoa uses PNG images" TRUE)
+endif()
 if(IOS)
-    set_with_reason(USE_PLUGINS "iOS static modules" FALSE)
     set_with_reason(BUILD_MAPTOOL "macOS host tool" TRUE)
-    set_with_reason(USE_SVG "UIKit uses PNG images" FALSE)
-    add_feature(XPM2PNG "UIKit uses PNG images" TRUE)
     set_with_reason(vehicle/file "iOS does not support shell commands" FALSE)
     set_with_reason(speech/cmdline "iOS does not support shell commands" FALSE)
     set_with_reason(speech/iphone "iOS speech" TRUE)
+    set_with_reason(vehicle/iphone "iOS Core Location" TRUE)
+elseif(NAVIT_MACOS_BUNDLE)
+    set_with_reason(BUILD_MAPTOOL "standalone macOS app bundle" FALSE)
 endif()
 
 if (APPLE OR USE_UIKIT)
-	set_with_reason(vehicle/iphone "apple detected" TRUE)
 	set_with_reason(graphics/cocoa "apple detected" TRUE)
-	if (NOT IOS AND EXISTS "${CMAKE_OSX_SYSROOT}/System/Library/PrivateFrameworks/VoiceServices.framework")
-		set_with_reason(speech/iphone "apple detected" TRUE)
-	endif()
-	set(BUILD_BUNDLE TRUE CACHE BOOL "build an osx bundle")
 endif()
 
 if(CMAKE_SIZEOF_VOID_P LESS 8)
@@ -909,8 +929,8 @@ if (XPM2PNG)
 	endif(NOT IMAGE_CONVERTER_XPM)
 endif(XPM2PNG)
 
-if(IOS AND (NOT SVG2PNG OR NOT XPM2PNG))
-    message(FATAL_ERROR "iOS requires rsvg-convert and ImageMagick for PNG resources")
+if((IOS OR NAVIT_MACOS_BUNDLE) AND (NOT SVG2PNG OR NOT XPM2PNG))
+    message(FATAL_ERROR "Apple app bundles require rsvg-convert and ImageMagick for PNG resources")
 endif()
 
 set(XSLTS ${XSLTS} CACHE STRING "define a semicolon seperated list of XSLTs to process")

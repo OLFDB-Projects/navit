@@ -80,25 +80,27 @@ if(NOT ANDROID)
 	if(IOS)
 		list(APPEND NAVIT_START_SRC icons/desktop_icons/128x128/navit.png)
 		set_source_files_properties(icons/desktop_icons/128x128/navit.png PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
-	elseif (BUILD_BUNDLE)
-		list(APPEND NAVIT_START_SRC resources/share resources/Icon.png resources/Default.png)
-		add_custom_command(OUTPUT resources/Icon.png COMMAND convert -scale 79x79 -crop 60x60+8+19 ${CMAKE_CURRENT_SOURCE_DIR}/icons/desktop_icons/128x128/navit.png resources/Icon.png)
-		add_custom_command(OUTPUT resources/Default.png COMMAND convert -scale 79x79 -crop 60x60+8+19 ${CMAKE_CURRENT_SOURCE_DIR}/icons/desktop_icons/128x128/navit.png resources/Default.png)
+	elseif(NAVIT_MACOS_BUNDLE)
+		list(APPEND NAVIT_START_SRC icons/desktop_icons/256x256/navit.png)
+		set_source_files_properties(icons/desktop_icons/256x256/navit.png PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 	endif()
 	# Resource targets need the bundle path without a reverse dependency on navit.
-	if(IOS)
+	if(IOS OR NAVIT_MACOS_BUNDLE)
 		if(POLICY CMP0112)
 			cmake_policy(SET CMP0112 NEW)
-			if(CMAKE_GENERATOR STREQUAL "Xcode")
+			if(IOS AND CMAKE_GENERATOR STREQUAL "Xcode")
 				# VERBATIM escapes Xcode's EFFECTIVE_PLATFORM_NAME in TARGET_BUNDLE_DIR.
 				# The iOS toolchains select one SDK per build tree.
-				set(ios_bundle_dir "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>-${CMAKE_OSX_SYSROOT}/${NAVIT_BINARY}.app")
+				set(bundle_dir "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>-${CMAKE_OSX_SYSROOT}/${NAVIT_BINARY}.app")
 			else()
-				set(ios_bundle_dir "$<TARGET_BUNDLE_DIR:navit>")
+				set(bundle_dir "$<TARGET_BUNDLE_DIR:navit>")
 			endif()
 		else()
 			# CMake 3.18 adds a reverse dependency for TARGET_BUNDLE_DIR.
-			set(ios_bundle_dir "${CMAKE_CURRENT_BINARY_DIR}/${NAVIT_BINARY}.app")
+			set(bundle_dir "${CMAKE_CURRENT_BINARY_DIR}/${NAVIT_BINARY}.app")
+		endif()
+		if(NAVIT_MACOS_BUNDLE)
+			set(bundle_dir "${bundle_dir}/Contents/Resources")
 		endif()
 	endif()
 	add_executable(navit ${NAVIT_START_SRC})
@@ -106,36 +108,32 @@ if(NOT ANDROID)
 	if(DEFINED NAVIT_BINARY)
 		set_target_properties(navit PROPERTIES OUTPUT_NAME ${NAVIT_BINARY})
 	endif(DEFINED NAVIT_BINARY)
-	if(IOS)
+	if(IOS OR NAVIT_MACOS_BUNDLE)
 		target_link_libraries(navit PRIVATE "-framework Foundation")
-		# Regenerate the bundle metadata when the launch screen or other plist settings change.
-		set(ios_info_plist "${CMAKE_CURRENT_SOURCE_DIR}/iphone/Info.plist.in")
-		set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ios_info_plist}")
 		set_target_properties(navit PROPERTIES
 			MACOSX_BUNDLE TRUE
-			MACOSX_BUNDLE_INFO_PLIST "${ios_info_plist}"
 			MACOSX_BUNDLE_SHORT_VERSION_STRING "${PACKAGE_VERSION}"
 			MACOSX_BUNDLE_BUNDLE_VERSION "${PACKAGE_VERSION}"
-			XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${MACOSX_BUNDLE_GUI_IDENTIFIER}"
-			XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2")
-		# Refresh the flat iOS bundle even when only the generated XML changes.
-		add_custom_target(ios_bundle_resources
+			XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${MACOSX_BUNDLE_GUI_IDENTIFIER}")
+		if(IOS)
+			set(ios_info_plist "${CMAKE_CURRENT_SOURCE_DIR}/iphone/Info.plist.in")
+			set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ios_info_plist}")
+			set_target_properties(navit PROPERTIES
+				MACOSX_BUNDLE_INFO_PLIST "${ios_info_plist}"
+				XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2")
+		else()
+			set_target_properties(navit PROPERTIES MACOSX_BUNDLE_ICON_FILE "navit.png")
+		endif()
+		# Refresh resources even when only the generated XML changes.
+		add_custom_target(apple_bundle_resources
 			COMMAND ${CMAKE_COMMAND} -E copy_directory
-				"${CMAKE_CURRENT_BINARY_DIR}/resources/share" "${ios_bundle_dir}/share"
+				"${CMAKE_CURRENT_BINARY_DIR}/resources/share" "${bundle_dir}/share"
 			DEPENDS navit_config_xml_resource images_resource textures_resource
 			VERBATIM)
 		if(USE_NATIVE_LANGUAGE_SUPPORT)
-			add_dependencies(ios_bundle_resources locale_resource)
+			add_dependencies(apple_bundle_resources locale_resource)
 		endif()
-		add_dependencies(navit ios_bundle_resources sample_map_resource)
-	elseif (BUILD_BUNDLE)
-		add_custom_command(OUTPUT resources/share COMMAND mkdir -p resources/share)
-		set_source_files_properties(resources/share resources/Icon.png resources/Default.png PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
-		set_target_properties(navit PROPERTIES MACOSX_BUNDLE TRUE)
-		set_target_properties(navit PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/Info.plist)
-		add_dependencies(navit navit_config_xml_resource)
-		add_dependencies(navit images_resource)
-		add_dependencies(navit locale_resource)
+		add_dependencies(navit apple_bundle_resources sample_map_resource)
 	endif()
 endif()
 

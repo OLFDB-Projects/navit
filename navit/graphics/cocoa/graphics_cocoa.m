@@ -10,9 +10,10 @@
 #include "item.h"
 #include "callback.h"
 #include "color.h"
-#include <iconv.h>
+#include "keys.h"
 
 #import <TargetConditionals.h>
+#import <CoreText/CoreText.h>
 #if TARGET_OS_IOS
 #    define USE_UIKIT 1
 #else
@@ -21,10 +22,8 @@
 
 #if USE_UIKIT
 #    import <UIKit/UIKit.h>
-#    import <CoreText/CoreText.h>
 #    define NSRect CGRect
 #    define NSMakeRect CGRectMake
-#    define REVERSE_Y 0
 
 CGContextRef current_context(void) {
     return UIGraphicsGetCurrentContext();
@@ -36,15 +35,11 @@ CGContextRef current_context(void) {
 #    define UIViewController NSViewController
 #    define UIApplicationDelegate NSApplicationDelegate
 #    define UIWindow NSWindow
-#    define UIApplication NSApplication
-#    define UIApplicationMain(a, b, c, d) NSApplicationMain(a, b)
-#    define UIScreen NSScreen
-#    define UIEvent NSEvent
-#    define applicationFrame frame
-#    define REVERSE_Y 1
+#    define UIFont NSFont
+#    define UIColor NSColor
 
 CGContextRef current_context(void) {
-    return [[NSGraphicsContext currentContext] graphicsPort];
+    return NSGraphicsContext.currentContext.CGContext;
 }
 
 #endif
@@ -67,10 +62,6 @@ static struct graphics_priv {
     struct graphics_priv *parent, *next, *overlays;
 } *global_graphics_cocoa;
 
-#if !USE_UIKIT
-static iconv_t utf8_macosroman;
-#endif
-
 struct graphics_gc_priv {
     CGFloat rgba[4];
     int w;
@@ -78,7 +69,6 @@ struct graphics_gc_priv {
 
 struct graphics_font_priv {
     int size;
-    char *name;
 };
 
 struct graphics_image_priv {
@@ -113,9 +103,6 @@ struct graphics_image_priv {
                 if (pc.y < 0)
                     pc.y += graphics->h;
             }
-#if REVERSE_Y
-            pc.y = graphics->h - pc.y - gr->h;
-#endif
             dbg(1, "draw %dx%d at %f,%f", gr->w, gr->h, pc.x, pc.y);
             CGContextDrawLayerAtPoint(X, pc, gr->layer);
         }
@@ -169,35 +156,79 @@ struct graphics_image_priv {
 }
 
 #else
-- (void)mouseDown:(UIEvent *)theEvent {
-    struct point p;
-    p.x = theEvent.locationInWindow.x;
-    p.y = graphics->h - theEvent.locationInWindow.y;
-
-    dbg(1, "Enter %d %d", p.x, p.y);
-    callback_list_call_attr_3(graphics->cbl, attr_button, GINT_TO_POINTER(1), GINT_TO_POINTER(1), (void *)&p);
+- (BOOL)isFlipped {
+    return YES;
 }
 
-- (void)mouseUp:(UIEvent *)theEvent {
-    struct point p;
-    p.x = theEvent.locationInWindow.x;
-    p.y = graphics->h - theEvent.locationInWindow.y;
-
-    dbg(1, "Enter %d %d", p.x, p.y);
-    callback_list_call_attr_3(graphics->cbl, attr_button, GINT_TO_POINTER(0), GINT_TO_POINTER(1), (void *)&p);
+- (BOOL)acceptsFirstResponder {
+    return YES;
 }
 
-- (void)mouseDragged:(UIEvent *)theEvent {
-    struct point p;
-    p.x = theEvent.locationInWindow.x;
-    p.y = graphics->h - theEvent.locationInWindow.y;
+/** Use the same top-left origin for AppKit input and Navit drawing. */
+- (void)sendButton:(int)button pressed:(int)pressed event:(NSEvent *)event {
+    NSPoint location = [self convertPoint:event.locationInWindow fromView:nil];
+    struct point p = {(int)location.x, (int)location.y};
 
-    dbg(1, "Enter %d %d", p.x, p.y);
-    callback_list_call_attr_1(graphics->cbl, attr_motion, (void *)&p);
+    callback_list_call_attr_3(graphics->cbl, attr_button, GINT_TO_POINTER(pressed), GINT_TO_POINTER(button), &p);
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    [self sendButton:1 pressed:1 event:event];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    [self sendButton:1 pressed:0 event:event];
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    NSPoint location = [self convertPoint:event.locationInWindow fromView:nil];
+    struct point p = {(int)location.x, (int)location.y};
+
+    callback_list_call_attr_1(graphics->cbl, attr_motion, &p);
+}
+
+- (void)scrollWheel:(NSEvent *)event {
+    int button = event.scrollingDeltaY > 0 ? 4 : 5;
+
+    if (event.scrollingDeltaY == 0)
+        return;
+    [self sendButton:button pressed:1 event:event];
+    [self sendButton:button pressed:0 event:event];
+}
+
+- (void)keyDown:(NSEvent *)event {
+    NSString *characters = event.characters;
+    char key[2] = {0};
+
+    if (!characters.length)
+        return;
+    switch ([characters characterAtIndex:0]) {
+    case NSUpArrowFunctionKey:
+        key[0] = NAVIT_KEY_UP;
+        break;
+    case NSDownArrowFunctionKey:
+        key[0] = NAVIT_KEY_DOWN;
+        break;
+    case NSLeftArrowFunctionKey:
+        key[0] = NAVIT_KEY_LEFT;
+        break;
+    case NSRightArrowFunctionKey:
+        key[0] = NAVIT_KEY_RIGHT;
+        break;
+    case NSDeleteCharacter:
+        key[0] = NAVIT_KEY_BACKSPACE;
+        break;
+    default:
+        callback_list_call_attr_1(graphics->cbl, attr_keypress, (void *)characters.UTF8String);
+        return;
+    }
+    callback_list_call_attr_1(graphics->cbl, attr_keypress, key);
 }
 #endif
 
 - (void)dealloc {
+    if (graphics)
+        graphics->view = nil;
     [super dealloc];
 }
 
@@ -219,9 +250,10 @@ struct graphics_image_priv {
 @synthesize frame;
 
 - (id)init_withFrame:(NSRect)_frame {
-    NSLog(@"init with frame\n");
-    frame = _frame;
-    return [self init];
+    self = [super init];
+    if (self)
+        frame = _frame;
+    return self;
 }
 
 static void free_graphics(struct graphics_priv *gr) {
@@ -231,23 +263,39 @@ static void free_graphics(struct graphics_priv *gr) {
     }
 }
 
+static void invalidate_view(struct graphics_priv *gr);
+
+/** Detach overlays before releasing their layers and clear the view's back pointer. */
+static void graphics_destroy(struct graphics_priv *gr) {
+    struct graphics_priv **link;
+
+    while (gr->overlays)
+        graphics_destroy(gr->overlays);
+    if (gr->parent) {
+        link = &gr->parent->overlays;
+        while (*link && *link != gr)
+            link = &(*link)->next;
+        if (*link)
+            *link = gr->next;
+        invalidate_view(gr);
+    } else {
+        if (gr->view)
+            gr->view->graphics = NULL;
+        global_graphics_cocoa = NULL;
+    }
+    free_graphics(gr);
+    g_free(gr);
+}
+
 static void setup_graphics(struct graphics_priv *gr) {
     CGRect lr = CGRectMake(0, 0, gr->w, gr->h);
-#if USE_UIKIT
-    /* Navit initializes its layers before UIKit calls drawRect:. */
+    /* Navit initializes its layers before the view has a drawing context. */
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-    CGContextRef context = CGBitmapContextCreate(NULL, 1, 1, 8, 0, space, kCGImageAlphaPremultipliedLast);
+    CGContextRef context = CGBitmapContextCreate(NULL, 1, 1, 8, 0, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
     CGColorSpaceRelease(space);
     gr->layer = CGLayerCreateWithContext(context, lr.size, NULL);
     CGContextRelease(context);
-#else
-    gr->layer = CGLayerCreateWithContext(current_context(), lr.size, NULL);
-#endif
     gr->layer_context = CGLayerGetContext(gr->layer);
-#if REVERSE_Y
-    CGContextScaleCTM(gr->layer_context, 1, -1);
-    CGContextTranslateCTM(gr->layer_context, 0, -gr->h);
-#endif
     CGContextSetRGBFillColor(gr->layer_context, 0, 0, 0, 0);
     CGContextSetRGBStrokeColor(gr->layer_context, 0, 0, 0, 0);
     CGContextClearRect(gr->layer_context, lr);
@@ -261,6 +309,16 @@ static void resize_layer(struct graphics_priv *gr, int w, int h) {
     gr->w = w;
     gr->h = h;
     setup_graphics(gr);
+}
+
+/** Redraw the view which composites the map and its overlays. */
+static void invalidate_view(struct graphics_priv *gr) {
+    NavitView *view = (gr->parent ? gr->parent : gr)->view;
+#if USE_UIKIT
+    [view setNeedsDisplay];
+#else
+    [view setNeedsDisplay:YES];
+#endif
 }
 
 - (void)loadView {
@@ -288,32 +346,29 @@ static void resize_layer(struct graphics_priv *gr, int w, int h) {
     [myV release];
     [container release];
 #else
-    NavitView *myV = [NavitView alloc];
-
-    if (global_graphics_cocoa) {
-        global_graphics_cocoa->view = myV;
-        myV->graphics = global_graphics_cocoa;
-        global_graphics_cocoa->w = frame.size.width;
-        global_graphics_cocoa->h = frame.size.height;
-        setup_graphics(global_graphics_cocoa);
-    }
-
-    [myV initWithFrame:frame];
-
-    [self setView:myV];
-
+    NavitView *myV = [[NavitView alloc] initWithFrame:frame];
+    myV->graphics = global_graphics_cocoa;
+    global_graphics_cocoa->view = myV;
+    self.view = myV;
     [myV release];
 #endif
 }
 
+/** Update the map and OSD after the platform lays out the view. */
 #if USE_UIKIT
-/** Notify Navit after UIKit has laid out the safe area, including after rotation. */
 - (void)viewDidLayoutSubviews {
+#else
+- (void)viewDidLayout {
+#endif
     struct graphics_priv *gr = global_graphics_cocoa;
     CGSize size;
     int width, height;
 
+#if USE_UIKIT
     [super viewDidLayoutSubviews];
+#else
+    [super viewDidLayout];
+#endif
     if (!gr || !self.view.window)
         return;
     size = gr->view.bounds.size;
@@ -324,10 +379,10 @@ static void resize_layer(struct graphics_priv *gr, int w, int h) {
 
     resize_layer(gr, width, height);
     callback_list_call_attr_2(gr->cbl, attr_resize, GINT_TO_POINTER(width), GINT_TO_POINTER(height));
-    [gr->view setNeedsDisplay];
+    invalidate_view(gr);
 }
-#endif
 
+#if USE_UIKIT
 - (void)didReceiveMemoryWarning {
     dbg(lvl_debug, "enter");
 }
@@ -335,6 +390,7 @@ static void resize_layer(struct graphics_priv *gr, int w, int h) {
 - (void)viewDidUnload {
     /* Release any retained subviews of the main view. */
 }
+#endif
 
 - (void)dealloc {
     [super dealloc];
@@ -367,7 +423,8 @@ static void resize_layer(struct graphics_priv *gr, int w, int h) {
 #if USE_UIKIT
     CGRect appFrame = UIScreen.mainScreen.bounds;
 #else
-    NSRect appFrame = [UIScreen mainScreen].applicationFrame;
+    NSRect visible = NSScreen.mainScreen.visibleFrame;
+    NSRect appFrame = NSMakeRect(0, 0, MIN(1000, visible.size.width), MIN(700, visible.size.height - 32));
 #endif
 
     NSRect windowRect = NSMakeRect(0, 0, appFrame.size.width, appFrame.size.height);
@@ -379,31 +436,47 @@ static void resize_layer(struct graphics_priv *gr, int w, int h) {
     self.window = [[[UIWindow alloc] initWithFrame:windowRect] autorelease];
 #else
     self.window = [[[UIWindow alloc] initWithContentRect:windowRect
-                    styleMask:NSBorderlessWindowMask
-                    backing:NSBackingStoreBuffered
-                    defer:NO] autorelease];
+                                               styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                                         | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+                                                 backing:NSBackingStoreBuffered
+                                                   defer:NO] autorelease];
 #endif
 #if USE_UIKIT
     window.rootViewController = viewController;
     [window makeKeyAndVisible];
 #else
-    NSWindowController *controller = [[NSWindowController alloc] initWithWindow:window];
-    utf8_macosroman = iconv_open("MACROMAN", "UTF-8");
-    NSLog(@"Setting view\n");
-    [viewController loadView];
-    [window setContentView:viewController.view];
-    [controller setWindow:window];
-    [controller showWindow:nil];
-
-    if (global_graphics_cocoa) {
-        callback_list_call_attr_2(global_graphics_cocoa->cbl, attr_resize, GINT_TO_POINTER((int)appFrame.size.width),
-                                  GINT_TO_POINTER((int)appFrame.size.height));
-    }
+    window.title = @"Navit";
+    window.releasedWhenClosed = NO;
+    window.contentViewController = viewController;
+    [window center];
+    [window makeKeyAndOrderFront:nil];
+    [window makeFirstResponder:viewController.view];
+    if (@available(macOS 14.0, *))
+        [NSApp activate];
+    else
+        [NSApp activateIgnoringOtherApps:YES];
 #endif
 #if USE_UIKIT
     return YES;
 #endif
 }
+
+#if !USE_UIKIT
+/** Stop AppKit when the user selects Quit in Navit's internal menu. */
+static void event_cocoa_main_loop_quit(void) {
+    [NSApp stop:nil];
+}
+
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
+    return YES;
+}
+
+/** Return to main_real so Navit can persist the map position and clean up. */
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    event_cocoa_main_loop_quit();
+    return NSTerminateCancel;
+}
+#endif
 
 - (void)dealloc {
     [viewController release];
@@ -416,13 +489,8 @@ static void resize_layer(struct graphics_priv *gr, int w, int h) {
 static void draw_mode(struct graphics_priv *gr, enum draw_mode_num mode) {
     if (mode == draw_mode_end) {
         dbg(1, "end %p", gr);
-#if USE_UIKIT
         /* The map view composites its overlays, including changes between map redraws. */
-        [(gr->parent ? gr->parent : gr)->view setNeedsDisplay];
-#else
-        if (!gr->parent)
-            [gr->view display];
-#endif
+        invalidate_view(gr);
     }
 }
 
@@ -467,7 +535,6 @@ static void draw_rectangle(struct graphics_priv *gr, struct graphics_gc_priv *gc
 
 static void draw_text(struct graphics_priv *gr, struct graphics_gc_priv *fg, struct graphics_gc_priv *bg,
                       struct graphics_font_priv *font, char *text, struct point *p, int dx, int dy) {
-#if USE_UIKIT
     NSString *string = [NSString stringWithUTF8String:text];
     UIFont *uiFont;
     UIColor *color;
@@ -480,8 +547,8 @@ static void draw_text(struct graphics_priv *gr, struct graphics_gc_priv *fg, str
     uiFont = [UIFont systemFontOfSize:font->size / 16.0];
     color = [UIColor colorWithRed:fg->rgba[0] green:fg->rgba[1] blue:fg->rgba[2] alpha:fg->rgba[3]];
     label = [[NSAttributedString alloc]
-             initWithString:string
-             attributes:@ {NSFontAttributeName : uiFont, NSForegroundColorAttributeName : color}];
+        initWithString:string
+            attributes:@{NSFontAttributeName : uiFont, NSForegroundColorAttributeName : color}];
     line = CTLineCreateWithAttributedString((CFAttributedStringRef)label);
     CGContextSaveGState(context);
     /* Core Text can change the text matrix while drawing a line. */
@@ -493,22 +560,6 @@ static void draw_text(struct graphics_priv *gr, struct graphics_gc_priv *fg, str
     CGContextRestoreGState(context);
     CFRelease(line);
     [label release];
-#else
-    size_t len, inlen = strlen(text) + 1, outlen = strlen(text) + 1;
-    char *outb = g_alloca(outlen);
-    char *inp = text, *outp = outb;
-    CGAffineTransform xform;
-
-    len = iconv(utf8_macosroman, &inp, &inlen, &outp, &outlen);
-
-    CGContextSetFillColor(gr->layer_context, fg->rgba);
-
-    CGContextSelectFont(gr->layer_context, font->name, font->size / 16.0, kCGEncodingMacRoman);
-    CGContextSetTextDrawingMode(gr->layer_context, kCGTextFill);
-    xform = CGAffineTransformMake(dx / 65536.0, dy / 65536.0, dy / 65536.0, -dx / 65536.0, 0.0f, 0.0f);
-    CGContextSetTextMatrix(gr->layer_context, xform);
-    CGContextShowTextAtPoint(gr->layer_context, p->x, p->y, outb, strlen(outb));
-#endif
 }
 
 static void draw_image(struct graphics_priv *gr, struct graphics_gc_priv *fg, struct point *p,
@@ -546,7 +597,6 @@ static struct graphics_font_priv *font_new(struct graphics_priv *gr, struct grap
     *meth = font_methods;
 
     ret->size = size;
-    ret->name = "Helvetica";
     return ret;
 }
 
@@ -659,9 +709,7 @@ static void overlay_disable(struct graphics_priv *gr, int disabled) {
     if (gr->overlay_disabled == disabled)
         return;
     gr->overlay_disabled = disabled;
-#if USE_UIKIT
-    [(gr->parent ? gr->parent : gr)->view setNeedsDisplay];
-#endif
+    invalidate_view(gr);
 }
 
 /** Apply the new OSD geometry while preserving the contents of moved overlays. */
@@ -673,19 +721,14 @@ static void overlay_resize(struct graphics_priv *gr, struct point *p, int w, int
     gr->wraparound = wraparound;
     /* Core Graphics requires a nonempty layer even for a collapsed OSD item. */
     resize_layer(gr, MAX(1, w), MAX(1, h));
-#if USE_UIKIT
-    [gr->parent->view setNeedsDisplay];
-#else
-    [gr->parent->view setNeedsDisplay:YES];
-#endif
+    invalidate_view(gr);
 }
 
 static struct graphics_methods graphics_methods = {
-    NULL,                                                        /* graphics_destroy, */
-    draw_mode, draw_lines, draw_polygon,  draw_rectangle,  NULL, /* draw_circle, */
-    draw_text, draw_image, NULL,                                 /* draw_image_warp, */
-    draw_drag, font_new,   gc_new,        background_gc,   overlay_new,    image_new,
-    get_data,  image_free, get_text_bbox, overlay_disable, overlay_resize, NULL, /* set_attr, */
+    graphics_destroy, draw_mode,  draw_lines,    draw_polygon,    draw_rectangle, NULL, /* draw_circle, */
+    draw_text,        draw_image, NULL,                                                 /* draw_image_warp, */
+    draw_drag,        font_new,   gc_new,        background_gc,   overlay_new,    image_new,
+    get_data,         image_free, get_text_bbox, overlay_disable, overlay_resize, NULL, /* set_attr, */
 };
 
 static struct graphics_priv *overlay_new(struct graphics_priv *gr, struct graphics_methods *meth, struct point *p,
@@ -737,8 +780,7 @@ static void event_cocoa_main_loop_run(void) {
     NavitAppDelegate *delegate = [[NavitAppDelegate alloc] init];
     NSApplication *application = [NSApplication sharedApplication];
     [application setDelegate:delegate];
-    NSLog(@"Test\n");
-
+    [application setActivationPolicy:NSApplicationActivationPolicyRegular];
     [NSApp run];
 
     [delegate release];
@@ -806,7 +848,11 @@ static void event_cocoa_remove_idle(struct event_idle *ev) {
 
 static struct event_methods event_cocoa_methods = {
     event_cocoa_main_loop_run,
-    NULL, /* event_cocoa_main_loop_quit, */
+#if USE_UIKIT
+    NULL, /* UIKit owns the application lifecycle. */
+#else
+    event_cocoa_main_loop_quit,
+#endif
     NULL, /* event_cocoa_add_watch, */
     NULL, /* event_cocoa_remove_watch, */
     event_cocoa_add_timeout,

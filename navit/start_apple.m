@@ -22,6 +22,7 @@
 #include <locale.h>
 #include <unistd.h>
 #import <Foundation/Foundation.h>
+#import <TargetConditionals.h>
 #include <glib.h>
 #include <stdlib.h>
 
@@ -32,16 +33,20 @@ int main(int argc, char **argv) {
     NSString *locale = [[NSLocale currentLocale] localeIdentifier];
     char *lang = g_strdup_printf("%s.UTF-8", [locale UTF8String]);
     const char *s = [appFolderPath UTF8String];
-    /* Resolve the writable Documents directory independently of the bundle layout. */
-    NSString *documents = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-    const char *user = [documents fileSystemRepresentation];
+#if TARGET_OS_IOS
+    NSString *userDir = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+#else
+    NSString *support =
+        [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
+    NSString *userDir = [support stringByAppendingPathComponent:@"Navit"];
+#endif
 
     dbg(lvl_debug, "lang %s", lang);
     setenv("LANG", lang, 0);
     setlocale(LC_ALL, "");
     chdir(s);
     argv[0] = g_strdup_printf("%s/bin/navit", s);
-    setenv("NAVIT_USER_DATADIR", user, 0);
+    setenv("NAVIT_USER_DATADIR", userDir.fileSystemRepresentation, 0);
 
     dbg(lvl_debug, "calling main_real");
     ret = main_real(argc, argv);
